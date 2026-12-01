@@ -1,0 +1,48 @@
+# The project's own name: without it Compose names the project after this folder, "compose", the same as nine other
+# services' compose/ folders - each `up` called the others orphans, and `down` or --remove-orphans here would have
+# removed them (2026-12-01)
+name: deploy_agent
+
+services:
+  deploy-agent:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: deploy-agent:0.1.0
+    container_name: deploy-agent
+    restart: unless-stopped
+    # Reap orphans: the graph server double-forks a helper that is reparented to
+    # PID 1. Our PID 1 is uvicorn, which does not reap, so each run left a zombie
+    # (a PID-table entry, not memory). Docker's init (tini) reaps them.
+    init: true
+    # Run as the host user, not root. codebase-memory-mcp validates that it OWNS its
+    # cache directory and refuses to run otherwise, and reqoach (the single writer)
+    # owns the graph volume as this uid — so both consumers must agree on it.
+    # docker.sock access is preserved by joining the host's docker group instead of
+    # running as root, which also stops the deploy manifest being written root-owned.
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    group_add:
+      - "${DOCKER_GID:-989}"
+    # host networking like the other agents: the service listens on :7807 and the app containers it
+    # runs are reached on localhost:<deterministic-port>.
+    network_mode: host
+    environment:
+      HOME: "/app/home"
+      CODEBASE_MEMORY_BINARY: "/usr/local/bin/codebase-memory-mcp"
+      # code/ as this container sees it (bind mount) and as the HOST docker daemon sees it (build ctx).
+      PROJECT_REPOS_ROOT: "/app/project-repos"
+      HOST_PROJECT_REPOS_ROOT: "/home/logus/env/project-repos"
+      DEPLOY_PORT_BASE: "8100"
+      DEPLOY_PORT_SPAN: "400"
+    volumes:
+      - ../data:/app/data
+      - /home/logus/env/project-repos:/app/project-repos
+      # talk to the host docker daemon to build+run the app image
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Graph store — a named volume shared with reqoach (the single writer).
+      # codebase-memory-mcp resolves it from $HOME/.cache, so HOME is pinned below.
+      - codebase_memory_graphs:/app/home/.cache/codebase-memory-mcp
+
+volumes:
+  codebase_memory_graphs:
+    external: true
